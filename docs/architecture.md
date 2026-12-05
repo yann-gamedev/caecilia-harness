@@ -84,7 +84,8 @@ menjadi CAS. `idempotency_key` unik. Payload besar disimpan sebagai artefak dan 
 Tipe awal: `run.created`, `run.finished`, `task.created`, `task.state_changed`, `task.lease_acquired`,
 `task.lease_released`, `task.lease_expired`, `task.context_stale`, `document.updated`,
 `worker.started`, `worker.result`, `worker.log {log_ref, attempt}` (artefak output agent yang
-sudah diredaksi, didaftarkan orchestrator per task), `gate.started`, `gate.passed`, `gate.failed`,
+sudah diredaksi, didaftarkan orchestrator per task), `worker.session {session_id, worker, attempt}`
+(sesi agent eksternal; attempt berikutnya menerimanya di `ContextPack.resume_session`, EXT-02), `gate.started`, `gate.passed`, `gate.failed`,
 `approval.requested`, `approval.decided`, `usage.recorded`, `graph.revised` (M2),
 `run.budget_exceeded` (M2).
 
@@ -234,7 +235,7 @@ Harness punya dua jenis worker dengan kontrak `WorkerAdapter` yang sama:
 | Worker | Siapa menjalankan tool loop | Akses model | Status |
 | --- | --- | --- | --- |
 | `native` | Caecilia (`workers/native`) | API key lewat provider (DeepSeek; Gemini di prompt 23) | M1 |
-| `claude-code` | Claude Code resmi, headless | login milik Claude Code: langganan atau API key | EXT-02 |
+| `claude-code` | Claude Code resmi, headless (`-p`, stream JSON) | login milik Claude Code: langganan atau API key | EXT-02 (teruji 2.1.337) |
 | `codex`, `gemini-cli` | Codex CLI / Gemini CLI resmi, headless | login milik agent itu; langganan menunggu D14 | EXT-03 |
 
 ```
@@ -254,6 +255,17 @@ Aturan tetap:
 - Diff selalu dihitung harness dari worktree dan dicek terhadap write set.
 - Koordinasi (jadwal, retry, gate, recovery) di kode. LLM dipakai untuk plan, task, dan (opsional) review.
 - Agent luar boleh menjadi koordinator lewat `caecilia --json` dan `caecilia wait` (EXT-06), tanpa polling.
+
+Adapter `claude-code` (`workers/external/claude_code.py`):
+
+| Hal | Bentuk |
+| --- | --- |
+| Argv | `claude -p --output-format stream-json --verbose --permission-mode dontAsk --permission-prompts none --restricted --strict-mcp-config --tools <file tools[,Bash]> --allowedTools <file tools, Bash(prefix), Bash(prefix *)> [--model M] [--resume S] [extra_args]` |
+| Prompt | lewat stdin; saat `--resume` hanya ringkasan rework (handoff notes sebagai data tak tepercaya) |
+| Izin | file tool dibatasi ke worktree; Bash hanya kalau `allow_commands` ada; `extra_args` tidak boleh memuat flag izin/protokol; `--dangerously-skip-permissions` hanya dengan `caecilia run --unsafe-agent-permissions` (tercatat di `run.created.options`) |
+| Event | `system/init` → progress durable `agent_started` + `session_id`; teks asisten → `log` (≤ 200 karakter); `tool_use`/`tool_result` → `tool_call`/`tool_result` (input tanpa isi file); `permission_denied` dan `rate_limit_event` ditolak → progress; `result` → `usage` durable + `WorkerResult`; tipe lain hanya di log mentah |
+| Error | `agent_auth` (belum login), `agent_quota` (batas pakai; tidak di-retry), `agent_resume_failed` (sesi hilang → sesi baru otomatis), `agent_output_unsupported` (format versi X belum didukung), `agent_error:<subtype>` |
+| Rekaman | `tests/fixtures/agents/claude_code/<versi>/*.jsonl`; versi tanpa rekaman → satu peringatan per worker |
 
 ## Konteks bersama (M3, ADR-0014)
 

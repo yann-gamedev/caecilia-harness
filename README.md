@@ -247,16 +247,43 @@ Demo ini menulis `FAKE_AGENT.md`. Di checkout sumber, program ada di
 `tests/fixtures/fake_agent_cli.py`; untuk instalasi wheel, set `CAECILIA_FAKE_AGENT` ke salinan
 file tersebut. `fake` dan `fake-agent` membuat plan satu task tanpa memanggil model.
 
-Profil `claude-code`, `codex`, dan `gemini-cli` sudah bisa dikonfigurasi dan dicek oleh
-`caecilia doctor`, tetapi **belum bisa dijalankan** sampai adapter prompt 37–38 tersedia:
+### Claude Code sebagai worker (EXT-02)
+
+Task bisa dikerjakan oleh **Claude Code resmi** (`claude`) yang sudah Anda pasang dan login-kan
+sendiri, dengan langganan Pro/Max atau API key milik Claude Code. Harness hanya menjalankan programnya
+di worktree task dalam mode headless, lalu memakai gate yang sama seperti worker lain.
 
 ```toml
 worker = "claude-code"
+allow_commands = [["uv", "run", "pytest"]]   # satu-satunya perintah shell yang boleh dipakai agent
 
 [agents.claude-code]
-auth = "subscription"
-model = "sonnet"
+auth = "subscription"     # login milik Claude Code; "api-key" = ANTHROPIC_API_KEY dari keychain
+model = "sonnet"          # opsional
 ```
+
+```sh
+claude                    # sekali saja: login lewat /login di Claude Code sendiri
+caecilia run "tambahkan fungsi faktorial di src/math.cpp beserta tes" --worker claude-code
+```
+
+- Izin default: baca/cari/edit file di dalam worktree saja. Shell hanya untuk prefix di
+  `allow_commands`, dan permintaan izin lain langsung ditolak (`--permission-mode dontAsk`,
+  `--permission-prompts none`, `--restricted`). Settings pribadi Claude Code dan server MCP tidak
+  ikut dipakai. Catatan: begitu shell diizinkan, Claude Code sendiri tetap mengizinkan perintah yang
+  ia anggap read-only (mis. `git log`).
+- `--unsafe-agent-permissions` (per run, dicatat di event `run.created`) membuat Claude Code
+  melewati semua cek izinnya. Jangan dipakai di luar sandbox.
+- Check command selalu dijalankan gate harness, tidak dipercaya dari laporan agent.
+- Retry/rework melanjutkan sesi Claude Code yang sama (`--resume`) dan hanya mengirim ringkasan
+  rework. Kalau sesinya sudah tidak ada, harness memulai sesi baru.
+- Belum login → task gagal dengan `agent_auth` dan petunjuk login. Batas pemakaian tercapai →
+  `agent_quota`, tanpa retry otomatis.
+- Versi teruji: Claude Code 2.1.337. Versi lain tetap jalan dengan satu peringatan, dan output
+  yang tidak terbaca membuat task gagal dengan pesan versi yang belum didukung.
+
+Profil `codex` dan `gemini-cli` sudah bisa dikonfigurasi dan dicek oleh `caecilia doctor`, tetapi
+**belum bisa dijalankan** sampai adapter prompt 38 tersedia.
 
 Doctor hanya menjalankan `--version`; status login ditulis **dicek saat run pertama**. Harness
 bukan tempat login dan tidak membaca file kredensial agent. Dalam mode `subscription`, semua API
