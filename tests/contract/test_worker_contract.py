@@ -7,8 +7,9 @@ Subclass `WorkerContract` in this file (or in a new `test_*.py`) and provide fou
 - `failing_worker`: the same, but its task fails with a reason;
 - `expected_file`: repo-relative path the worker writes in the task worktree.
 
-The suite runs against `fake`, `native` (with `FakeProvider`) and `fake-agent` (a real child
-process), so every adapter is held to the same behaviour.
+The suite runs against `fake`, `native` (with `FakeProvider`), `fake-agent` (a real child
+process) and `claude-code` (a fake `claude` replaying recorded stream JSON), so every adapter is
+held to the same behaviour.
 """
 
 from __future__ import annotations
@@ -18,7 +19,9 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -37,6 +40,7 @@ from caecilia_harness.providers.fake import FakeProvider
 from caecilia_harness.security.approval import ApprovalPolicy, ExecRequest
 from caecilia_harness.security.env import agent_env
 from caecilia_harness.workers.external.base import ExternalAgentWorker
+from caecilia_harness.workers.external.claude_code import ClaudeCodeWorker
 from caecilia_harness.workers.external.profile import profile_for
 from caecilia_harness.workers.fake import FakeWorker
 from caecilia_harness.workers.native.worker import NativeWorker
@@ -78,6 +82,13 @@ def _agent(mode: str = "ok", *, echo: str | None = None) -> ExternalAgentWorker:
     return ExternalAgentWorker(
         profile, env=env, grace_s=0.5, secrets=(echo,) if echo is not None else ()
     )
+
+
+def _claude(mode: str = "success") -> ClaudeCodeWorker:
+    profile = replace(profile_for("claude-code"), binary=sys.executable)
+    script = Path(__file__).resolve().parents[1] / "fixtures" / "fake_claude_cli.py"
+    env = {**agent_env(profile, os.environ), "FAKE_CLAUDE_MODE": mode}
+    return ClaudeCodeWorker(profile, env=env, leading_args=(str(script),), grace_s=0.5)
 
 
 def _pid_alive(pid: int) -> bool:
@@ -288,6 +299,43 @@ class TestFakeAgentWorkerContract(WorkerContract):
         worker = _agent("hang")
         handle = await _start(worker, workspace)
         assert handle.pid is not None
+        await worker.cancel(handle, "hard")
+        result = await asyncio.wait_for(worker.result(handle), CANCEL_TIMEOUT_S)
+        assert result.error == "cancelled"
+        assert not _pid_alive(handle.pid)
+
+
+class TestClaudeCodeWorkerContract(WorkerContract):
+    @pytest.fixture
+    def worker(self) -> ClaudeCodeWorker:
+        return _claude()
+
+    @pytest.fixture
+    def slow_worker(self) -> ClaudeCodeWorker:
+        return _claude("hang")
+
+    @pytest.fixture
+    def failing_worker(self) -> ClaudeCodeWorker:
+        return _claude("not_logged_in")
+
+    @pytest.fixture
+    def expected_file(self) -> str:
+        return "notes.txt"
+
+    async def test_crashing_agent_fails_with_a_reason(self, workspace: Workspace) -> None:
+        worker = _claude("crash")
+        result = await asyncio.wait_for(
+            worker.result(await _start(worker, workspace)), CANCEL_TIMEOUT_S
+        )
+        assert not result.success
+        assert result.error is not None and "agent_exited:3" in result.error
+        assert "crashed on purpose" in result.error
+
+    async def test_cancelled_agent_leaves_no_orphan_process(self, workspace: Workspace) -> None:
+        worker = _claude("hang")
+        handle = await _start(worker, workspace)
+        assert handle.pid is not None
+        await asyncio.sleep(0.1)
         await worker.cancel(handle, "hard")
         result = await asyncio.wait_for(worker.result(handle), CANCEL_TIMEOUT_S)
         assert result.error == "cancelled"

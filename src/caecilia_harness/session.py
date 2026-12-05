@@ -150,6 +150,7 @@ class Session:
             provider_slots=self.options.provider_slots,
             exec_slots=self.options.exec_slots,
             agents=self.options.agents,
+            allow_commands=self.options.allow_commands,
         )
 
     async def resume(self, run_id: str | None = None) -> PreparedRun:

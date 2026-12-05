@@ -188,6 +188,9 @@ class ContextPack(Frozen):
     pins: list[ContextPin] = Field(default_factory=list)
     documents: dict[str, str] = Field(default_factory=dict)  # doc_id -> content
     handoff_notes: list[str] = Field(default_factory=list)
+    #: The agent session an earlier attempt of this task left (`worker.session`, EXT-02), so an
+    #: external agent can continue it instead of being sent the whole context again.
+    resume_session: str | None = None
 
 
 # --- Workspaces, workers, gate ------------------------------------------------

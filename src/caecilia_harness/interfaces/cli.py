@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
@@ -334,6 +335,8 @@ def _print_mode(
         root, config = project_settings(Path.cwd(), repo)
         options = resolve_options(cli, config)
         allow = [*options.allow_commands, *(parse_check(cmd) for cmd in allow_cmd)]
+        # The same prefixes become an external agent's shell permissions (EXT-02).
+        options = replace(options, allow_commands=allow)
     except ValueError as exc:  # NotAGitRepoError, ConfigError, unknown worker, bad quoting
         raise fail(str(exc)) from exc
     prompter = AllowListPrompter(allow)
@@ -547,6 +550,14 @@ def run(
             "--exec-slots", min=1, help="Perintah exec bersamaan di seluruh task (default 2)."
         ),
     ] = None,
+    unsafe_agent_permissions: Annotated[
+        bool,
+        typer.Option(
+            "--unsafe-agent-permissions",
+            help="Agent eksternal (claude-code) melewati SEMUA cek izinnya di run ini; "
+            "dicatat di event run (ADR-0018).",
+        ),
+    ] = False,
 ) -> None:
     """Start a run from GOAL (one task) or --plan FILE (several tasks with dependencies).
 
@@ -589,6 +600,8 @@ def run(
             provider_slots=options.provider_slots,
             exec_slots=options.exec_slots,
             agents=options.agents,
+            allow_commands=options.allow_commands,
+            unsafe_agent_permissions=unsafe_agent_permissions,
         )
     else:
         assert goal is not None  # noqa: S101 - checked above
@@ -606,6 +619,8 @@ def run(
             provider_slots=options.provider_slots,
             exec_slots=options.exec_slots,
             agents=options.agents,
+            allow_commands=options.allow_commands,
+            unsafe_agent_permissions=unsafe_agent_permissions,
         )
     try:
         status = asyncio.run(_drive(start, plain))
