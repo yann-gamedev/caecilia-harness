@@ -22,6 +22,7 @@ from caecilia_harness.core.models import (
     ContextPack,
     RunHandle,
     TaskSpec,
+    Usage,
     WorkerCapabilities,
     WorkerEvent,
     WorkerResult,
@@ -38,20 +39,27 @@ _ERROR_TAIL = 600
 
 
 @dataclass(frozen=True)
-class _Report:
+class AgentReport:
     """The agent's own final report (never trusted for files, only for its verdict)."""
 
     ok: bool
     summary: str = ""
     error: str | None = None
+    usage: Usage | None = None
 
 
 @dataclass(frozen=True)
 class ParsedLine:
-    """What one output line means: a progress event, a final report, or both."""
+    """What one output line means: progress events, a final report, or both."""
 
     event: WorkerEvent | None = None
-    report: _Report | None = None
+    report: AgentReport | None = None
+    #: More events from the same line (one agent message may hold several blocks).
+    events: tuple[WorkerEvent, ...] = ()
+
+
+class AgentOutputError(ValueError):
+    """The agent printed something its parser does not understand; the task fails with this."""
 
 
 Parser = Callable[[str], ParsedLine | None]
@@ -80,7 +88,7 @@ def parse_line(line: str) -> ParsedLine | None:
         ok = data["ok"]
         error = data.get("error")
         return ParsedLine(
-            report=_Report(
+            report=AgentReport(
                 ok=ok,
                 summary=str(data.get("summary") or ""),
                 error=str(error) if error else (None if ok else "agent_reported_failure"),
@@ -118,12 +126,16 @@ def parse_line(line: str) -> ParsedLine | None:
 
 
 @dataclass
-class _Run:
+class AgentRun:
+    """State of one attempt: process, parser, queued events and the agent's report."""
+
     spec: TaskSpec
+    parse: Parser
+    ctx: ContextPack | None = None
     proc: AgentProcess | None = None
     queue: asyncio.Queue[WorkerEvent | None] = field(default_factory=asyncio.Queue)
     task: asyncio.Task[WorkerResult] | None = None
-    report: _Report | None = None
+    report: AgentReport | None = None
     lines: list[str] = field(default_factory=list)
     cancelled: bool = False
     log_ref: str | None = None
@@ -149,7 +161,7 @@ class ExternalAgentWorker:
         self.grace_s = grace_s
         #: Values the worker itself injects (an API key), always scrubbed from output.
         self._secrets = tuple(secret for secret in secrets if secret)
-        self._runs: dict[tuple[str, int], _Run] = {}
+        self._runs: dict[tuple[str, int], AgentRun] = {}
         self._attempts: dict[str, int] = {}
 
     def capabilities(self) -> WorkerCapabilities:
@@ -169,15 +181,28 @@ class ExternalAgentWorker:
             argv += ["--model", self.profile.model]
         return argv
 
+    def argv_for(self, spec: TaskSpec, ctx: ContextPack) -> list[str]:
+        """The argv for one task; adapters override it (e.g. to resume a session)."""
+        return self.argv()
+
+    def prompt_for(self, spec: TaskSpec, ctx: ContextPack) -> str:
+        """The text sent on the agent's stdin (never in argv: Windows limits its length)."""
+        return build_user_message(spec, ctx)
+
+    def new_parser(self) -> Parser:
+        """A parser for one run; adapters with per-run state return a fresh object."""
+        return self.parse
+
     async def start(
         self, spec: TaskSpec, ctx: ContextPack, ws: Workspace, budget: Budget
     ) -> RunHandle:
         attempt = self._attempts.get(spec.id, 0) + 1
         self._attempts[spec.id] = attempt
         handle = RunHandle(task_id=spec.id, worker=self.id, attempt=attempt)
-        run = _Run(spec=spec)
+        run = AgentRun(spec=spec, parse=self.new_parser(), ctx=ctx)
         self._runs[(handle.task_id, handle.attempt)] = run
-        proc = AgentProcess(self.argv(), Path(ws.path), self.env, grace_s=self.grace_s)
+        argv = self.argv_for(spec, ctx)
+        proc = AgentProcess(argv, Path(ws.path), self.env, grace_s=self.grace_s)
         try:
             await proc.start()
         except (OSError, AgentProcessError) as exc:
@@ -186,13 +211,13 @@ class ExternalAgentWorker:
             return handle
         run.proc = proc
         handle = handle.model_copy(update={"pid": proc.pid})
-        run.task = asyncio.create_task(self._supervise(run, build_user_message(spec, ctx)))
+        run.task = asyncio.create_task(self._supervise(run, self.prompt_for(spec, ctx)))
         return handle
 
     def events(self, handle: RunHandle) -> AsyncIterator[WorkerEvent]:
         return self._events(self._get(handle))
 
-    async def _events(self, run: _Run) -> AsyncIterator[WorkerEvent]:
+    async def _events(self, run: AgentRun) -> AsyncIterator[WorkerEvent]:
         while True:
             event = await run.queue.get()
             if event is None:
@@ -218,39 +243,51 @@ class ExternalAgentWorker:
         """The redacted raw output kept in memory (tests and `caecilia logs` later)."""
         return self._get(handle).log_text
 
-    def _get(self, handle: RunHandle) -> _Run:
+    def _get(self, handle: RunHandle) -> AgentRun:
         try:
             return self._runs[(handle.task_id, handle.attempt)]
         except KeyError:
             raise UnknownRunHandleError(handle) from None
 
-    def _failed(self, run: _Run, error: str) -> None:
+    def _failed(self, run: AgentRun, error: str) -> None:
         run.task = asyncio.create_task(
             self._finish(
                 run, WorkerResult(task_id=run.spec.id, success=False, summary="", error=error)
             )
         )
 
-    async def _supervise(self, run: _Run, prompt: str) -> WorkerResult:
+    async def _supervise(self, run: AgentRun, prompt: str) -> WorkerResult:
+        error = await self._drive(run, prompt)
+        return await self._finish(run, self._result_from(run, error))
+
+    async def _drive(self, run: AgentRun, prompt: str) -> str | None:
+        """Feed the prompt, parse every output line, and wait for `run.proc` to exit.
+
+        Returns the process-level error (None when the program exited with 0).
+        """
         assert run.proc is not None  # noqa: S101 - start() sets it before supervising
         sender = asyncio.create_task(run.proc.send(prompt))
         error: str | None = None
         try:
             async for line in run.proc.lines():
                 run.lines.append(self._redact(line))
-                parsed = self.parse(line)
+                parsed = run.parse(line)
                 if parsed is None:
                     continue
                 if parsed.report is not None:
                     run.report = parsed.report
-                if parsed.event is not None:
-                    await run.queue.put(self._redacted_event(parsed.event))
+                for event in (parsed.event, *parsed.events):
+                    if event is not None:
+                        await run.queue.put(self._redacted_event(event))
             code = await run.proc.wait()
             await sender
             error = None if code == 0 else f"agent_exited:{code}"
         except asyncio.CancelledError:
             await run.proc.cancel("hard")
             raise
+        except AgentOutputError as exc:
+            error = str(exc)
+            await run.proc.cancel("hard")
         except Exception as exc:  # report, never crash the orchestrator
             error = f"worker_crashed:{exc!r}"
             await run.proc.cancel("hard")
@@ -262,16 +299,25 @@ class ExternalAgentWorker:
                 await run.proc.close()
             except Exception as exc:
                 error = f"agent_cleanup_failed:{exc!r}"
-        return await self._finish(run, self._result_from(run, error))
+        return error
 
-    def _result_from(self, run: _Run, error: str | None) -> WorkerResult:
+    def _result_from(self, run: AgentRun, error: str | None) -> WorkerResult:
         if run.cancelled:
             return WorkerResult(task_id=run.spec.id, success=False, summary="", error="cancelled")
+        report = run.report
+        if (
+            error is not None
+            and error.startswith("agent_exited:")
+            and report is not None
+            and not report.ok
+            and report.error
+        ):
+            # The agent explained its own failure (e.g. not logged in): that beats the exit code.
+            error = None
         if error is not None:
             return WorkerResult(
                 task_id=run.spec.id, success=False, summary="", error=self._with_stderr(run, error)
             )
-        report = run.report
         if report is None:
             return WorkerResult(
                 task_id=run.spec.id,
@@ -283,15 +329,16 @@ class ExternalAgentWorker:
             task_id=run.spec.id,
             success=report.ok,
             summary=report.summary,
+            usage=report.usage,
             error=report.error or (None if report.ok else "agent_reported_failure"),
         )
 
-    def _with_stderr(self, run: _Run, error: str) -> str:
+    def _with_stderr(self, run: AgentRun, error: str) -> str:
         assert run.proc is not None  # noqa: S101
         tail = self._redact(run.proc.stderr_text).strip()[-_ERROR_TAIL:]
         return f"{error}: {tail}" if tail else error
 
-    async def _finish(self, run: _Run, result: WorkerResult) -> WorkerResult:
+    async def _finish(self, run: AgentRun, result: WorkerResult) -> WorkerResult:
         assert run.proc is not None or result.error is not None  # noqa: S101
         result = result.model_copy(
             update={
@@ -352,4 +399,12 @@ class ExternalAgentWorker:
         return value
 
 
-__all__ = ["ExternalAgentWorker", "ParsedLine", "Parser", "parse_line"]
+__all__ = [
+    "AgentOutputError",
+    "AgentReport",
+    "AgentRun",
+    "ExternalAgentWorker",
+    "ParsedLine",
+    "Parser",
+    "parse_line",
+]

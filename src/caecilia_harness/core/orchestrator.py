@@ -852,7 +852,11 @@ class Orchestrator:
             self._give_up_spawn(task, f"workspace creation failed: {exc}")
             return
         self._workspaces[task.id] = ws
-        ctx = ContextPack(task=task.spec, handoff_notes=self._handoff_notes(task.id))
+        ctx = ContextPack(
+            task=task.spec,
+            handoff_notes=self._handoff_notes(task.id),
+            resume_session=self._last_session(task.id, task.spec.worker),
+        )
         handle = await worker.start(task.spec, ctx, ws, task.spec.budget)
         self._live[task.id] = _Live(worker, handle)
         started = self._event(
@@ -893,6 +897,25 @@ class Orchestrator:
                     for name in self._run_usage[task.run_id]:
                         self._run_usage[task.run_id][name] += int(event.data.get(name, 0))
                     self._check_run_budget(task.run_id)
+                elif event.durable and event.kind == "progress" and event.data.get("session_id"):
+                    # EXT-02: kept so a retry or rework can continue the agent's session.
+                    session_id = event.data["session_id"]
+                    if not isinstance(session_id, str):
+                        raise OrchestratorError("worker session id must be a string")
+                    self._append_task(
+                        task.id,
+                        [
+                            self._event(
+                                f"task:{task.id}",
+                                "worker.session",
+                                {
+                                    "session_id": session_id,
+                                    "worker": live.handle.worker,
+                                    "attempt": live.handle.attempt,
+                                },
+                            )
+                        ],
+                    )
                 elif event.durable and event.kind == "progress" and event.data.get("log"):
                     digest = event.data["log"]
                     if not isinstance(digest, str):
@@ -1143,6 +1166,14 @@ class Orchestrator:
                     f"Output tail:\n{report.output_tail}"
                 )
         return notes
+
+    def _last_session(self, task_id: str, worker: str) -> str | None:
+        """The newest agent session this worker left for the task (`worker.session`)."""
+        for event in reversed(self.store.read_stream(f"task:{task_id}")):
+            if event.type == "worker.session" and event.payload.get("worker") == worker:
+                session_id = event.payload.get("session_id")
+                return session_id if isinstance(session_id, str) else None
+        return None
 
     def _register_patch(self, task_id: str, diff: DiffArtifact) -> None:
         path, size = (

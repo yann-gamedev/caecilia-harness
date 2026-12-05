@@ -10,7 +10,7 @@ import asyncio
 import os
 import uuid
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -55,6 +55,7 @@ from caecilia_harness.store.events import SqliteEventStore
 from caecilia_harness.store.lock import WriterLock
 from caecilia_harness.store.projections import project_runs_and_tasks
 from caecilia_harness.workers.external.base import ExternalAgentWorker
+from caecilia_harness.workers.external.claude_code import ClaudeCodeArgsError, ClaudeCodeWorker
 from caecilia_harness.workers.external.profile import detect_agent, profile_for
 from caecilia_harness.workers.fake import FakeWorker
 from caecilia_harness.workers.native.worker import NativeWorker
@@ -156,16 +157,26 @@ def _native_worker(
     return NativeWorker(provider, model, runner_for)
 
 
+#: Agents with a working adapter; the rest arrive with prompt 38.
+_ADAPTERS = ("fake-agent", "claude-code")
+
+
 def _external_worker(
-    name: str, agent: AgentConfig | None, model: str | None
+    name: str,
+    agent: AgentConfig | None,
+    model: str | None,
+    allow_commands: Sequence[Sequence[str]] = (),
+    unsafe_agent_permissions: bool = False,
 ) -> ExternalAgentWorker:
-    """Build the worker for one agent profile, with its config overrides (EXT-01).
+    """Build the worker for one agent profile, with its config overrides (EXT-01, EXT-02).
 
     Fails before any lock or DB is touched when the program is missing, too old, or needs an
     API key that is not stored (like the native worker's missing-key check).
+    `allow_commands` become the agent's shell permissions; `unsafe_agent_permissions` lets
+    Claude Code skip every permission check (only when given explicitly for this run).
     """
-    if name != "fake-agent":
-        raise AppError(f"adapter {name} belum tersedia; gunakan fake-agent (prompt 37-38)")
+    if name not in _ADAPTERS:
+        raise AppError(f"adapter {name} belum tersedia; gunakan claude-code atau fake-agent")
     config = agent or AgentConfig()
     profile = profile_for(
         name,
@@ -195,7 +206,21 @@ def _external_worker(
             raise AppError(f"{name}: tidak mendukung auth = api-key")
         key = get_api_key(provider)
     env = agent_env(profile, os.environ, key)
-    return ExternalAgentWorker(profile, env=env, secrets=(key,) if key else ())
+    secrets = (key,) if key else ()
+    if name == "claude-code":
+        assert detection.path is not None  # noqa: S101 - found above
+        try:
+            # Start the exact program `detect_agent` checked (claude.exe / claude.cmd on Windows).
+            return ClaudeCodeWorker(
+                replace(profile, binary=detection.path),
+                env=env,
+                allow_commands=allow_commands,
+                unsafe_permissions=unsafe_agent_permissions,
+                secrets=secrets,
+            )
+        except ClaudeCodeArgsError as exc:
+            raise AppError(f"{name}: {exc}") from exc
+    return ExternalAgentWorker(profile, env=env, secrets=secrets)
 
 
 def make_worker(
@@ -207,6 +232,8 @@ def make_worker(
     orchestrator_ref: list[Orchestrator] | None = None,
     provider_slots: asyncio.Semaphore | None = None,
     exec_slots: asyncio.Semaphore | None = None,
+    allow_commands: Sequence[Sequence[str]] = (),
+    unsafe_agent_permissions: bool = False,
 ) -> WorkerAdapter:
     """Build the `WorkerAdapter` for `kind` (`fake`, `native`, or an external agent)."""
     if kind == "fake":
@@ -220,7 +247,13 @@ def make_worker(
             exec_slots if exec_slots is not None else asyncio.Semaphore(2),
         )
     if kind in AGENT_NAMES:
-        return _external_worker(kind, (agents or {}).get(kind), model)
+        return _external_worker(
+            kind,
+            (agents or {}).get(kind),
+            model,
+            allow_commands,
+            unsafe_agent_permissions,
+        )
     raise AppError(f"worker tidak dikenal: {kind!r} (tersedia: {', '.join(WORKER_KINDS)})")
 
 
@@ -235,6 +268,8 @@ def _assemble(
     provider_slots: int = 2,
     exec_slots: int = 2,
     agents: Mapping[str, AgentConfig] | None = None,
+    allow_commands: Sequence[Sequence[str]] = (),
+    unsafe_agent_permissions: bool = False,
 ) -> tuple[Orchestrator, SqliteEventStore]:
     """Build every worker the run's tasks refer to, then lock, open the DB and wire it up."""
     for name, limit in (("provider_slots", provider_slots), ("exec_slots", exec_slots)):
@@ -259,6 +294,8 @@ def _assemble(
             orchestrator_ref=orchestrator_ref,
             provider_slots=provider_sem,
             exec_slots=exec_sem,
+            allow_commands=allow_commands,
+            unsafe_agent_permissions=unsafe_agent_permissions,
         )
     lock = WriterLock(harness_home() / "harness.lock")
     lock.acquire()
@@ -422,6 +459,8 @@ async def _prepare(
     provider_slots: int,
     exec_slots: int,
     agents: Mapping[str, AgentConfig] | None = None,
+    allow_commands: Sequence[Sequence[str]] = (),
+    unsafe_agent_permissions: bool = False,
 ) -> PreparedRun:
     if max_parallel is not None:
         if max_parallel < 1:
@@ -446,6 +485,8 @@ async def _prepare(
         provider_slots=provider_slots,
         exec_slots=exec_slots,
         agents=agents,
+        allow_commands=allow_commands,
+        unsafe_agent_permissions=unsafe_agent_permissions,
     )
     try:
         await orchestrator.recover()
@@ -460,6 +501,9 @@ async def _prepare(
             "provider_slots": provider_slots,
             "exec_slots": exec_slots,
             "agents": {name: cfg.model_dump() for name, cfg in (agents or {}).items()},
+            "allow_commands": [list(prefix) for prefix in allow_commands],
+            # EXT-02: an agent run without its permission checks is always on record.
+            "unsafe_agent_permissions": unsafe_agent_permissions,
         }
         orchestrator.create_run(
             plan.goal,
@@ -492,6 +536,8 @@ async def prepare_run(
     provider_slots: int = 2,
     exec_slots: int = 2,
     agents: Mapping[str, AgentConfig] | None = None,
+    allow_commands: Sequence[Sequence[str]] = (),
+    unsafe_agent_permissions: bool = False,
 ) -> PreparedRun:
     """Create a run with one task for `goal` (a one-task plan, see `single_task_plan`).
 
@@ -515,6 +561,8 @@ async def prepare_run(
         provider_slots,
         exec_slots,
         agents,
+        allow_commands,
+        unsafe_agent_permissions,
     )
 
 
@@ -532,6 +580,8 @@ async def prepare_run_from_plan(
     provider_slots: int = 2,
     exec_slots: int = 2,
     agents: Mapping[str, AgentConfig] | None = None,
+    allow_commands: Sequence[Sequence[str]] = (),
+    unsafe_agent_permissions: bool = False,
 ) -> PreparedRun:
     """Create a run from a `plan.toml` (`PlanError` lists every problem in it).
 
@@ -552,6 +602,8 @@ async def prepare_run_from_plan(
         provider_slots,
         exec_slots,
         agents,
+        allow_commands,
+        unsafe_agent_permissions,
     )
 
 
@@ -569,6 +621,8 @@ async def prepare_plan_run(
     provider_slots: int = 2,
     exec_slots: int = 2,
     agents: Mapping[str, AgentConfig] | None = None,
+    allow_commands: Sequence[Sequence[str]] = (),
+    unsafe_agent_permissions: bool = False,
 ) -> PreparedRun:
     """Create a run from a `Plan` already in memory (the interactive session's proposed plan)."""
     return await _prepare(
@@ -585,6 +639,8 @@ async def prepare_plan_run(
         provider_slots,
         exec_slots,
         agents,
+        allow_commands,
+        unsafe_agent_permissions,
     )
 
 
@@ -735,6 +791,8 @@ async def resume_run(
         provider_slots=options.get("provider_slots", 2),
         exec_slots=options.get("exec_slots", 2),
         agents=agents,
+        allow_commands=[list(prefix) for prefix in options.get("allow_commands") or []],
+        unsafe_agent_permissions=bool(options.get("unsafe_agent_permissions", False)),
     )
     try:
         await orchestrator.recover()
