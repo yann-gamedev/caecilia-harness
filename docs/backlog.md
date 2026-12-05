@@ -145,7 +145,7 @@ membuat harness hemat token. Laporan dasar: [research/orca.md](research/orca.md)
 | E2E-01 | Demo ujung ke ujung: proyek C++ dan website statis | [43](prompts/43-demo-ujung-ke-ujung.md) | EXT-02, TOK-01 |
 
 - [x] EXT-01
-- [ ] EXT-02
+- [x] EXT-02
 - [ ] EXT-03
 - [ ] EXT-04
 - [ ] EXT-05
@@ -217,6 +217,8 @@ Bug yang sudah terlihat tetapi belum diketahui penyebabnya. Kalau muncul lagi, s
     asumsi timing di tes lalu skenarionya dibuat deterministik.
 
 ## Log
+
+- 2026-12-05 — EXT-02 selesai: adapter Claude Code headless (stream JSON) diverifikasi ke `claude` 2.1.337. Izin aman: `dontAsk` + `--permission-prompts none` + `--restricted` + `--strict-mcp-config`, Bash hanya untuk `allow_commands`, skip-permissions hanya dengan `--unsafe-agent-permissions` (dicatat di `run.created`). Parser event + usage, `agent_auth`/`agent_quota`/`agent_resume_failed`, peringatan versi tanpa rekaman. Event baru `worker.session` + `ContextPack.resume_session` (perluasan ke core disetujui pemilik) supaya retry/rework memakai `--resume`. Rekaman nyata yang sudah diredaksi (kuota sintetis), contract suite empat worker, uji manual `tests/manual/claude_code_smoke.md`. `scripts/check.ps1`: statis lulus; pytest 964 lulus, 3 dilewati, 5 error setup `git init` karena memori Windows habis (0xC000012D), lulus saat diulang.
 
 - 2026-11-24 — EXT-01 selesai: kontrak tiga worker, profil dan deteksi agent, konfigurasi `[agents.*]` dan doctor, env per auth, proses agent dengan cancel pohon proses dan penanganan pipe turunan, fake-agent melewati gate/write set, log teredaksi direferensikan lewat `worker.log`; `scripts/check.ps1` lulus (921 tes lulus, 3 dilewati karena batas platform). Adapter agent sungguhan menunggu prompt 37–38.
 
