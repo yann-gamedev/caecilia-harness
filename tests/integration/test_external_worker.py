@@ -136,9 +136,10 @@ def test_relative_fixture_override_runs_in_a_different_worktree(
     assert result.exit_code == 0, result.output
 
 
-def test_real_adapters_are_not_run_before_prompt_37() -> None:
-    with pytest.raises(AppError, match="belum tersedia"):
-        make_worker("claude-code")
+def test_codex_and_gemini_adapters_are_not_run_before_prompt_38() -> None:
+    for name in ("codex", "gemini-cli"):
+        with pytest.raises(AppError, match="belum tersedia"):
+            make_worker(name)
 
 
 async def test_resume_retains_agent_config(git_repo: Path) -> None:
