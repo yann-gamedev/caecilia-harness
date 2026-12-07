@@ -141,6 +141,7 @@ harness tanpa instalasi, awali dengan `uv run`.
 caecilia run "tambahkan catatan" --check "python -c \"print(1)\"" --worker fake --auto-merge
 
 caecilia status            # run terakhir repo ini dan task-nya (read-only, aman saat run berjalan)
+                           # kolom ringkasan = laporan pendek worker (maks. 3 kalimat), bukan transkrip
 caecilia runs              # daftar run terbaru
 caecilia resume            # lanjutkan run repo ini yang belum selesai setelah crash
 ```
@@ -275,6 +276,9 @@ caecilia run "tambahkan fungsi faktorial di src/math.cpp beserta tes" --worker c
 - `--unsafe-agent-permissions` (per run, dicatat di event `run.created`) membuat Claude Code
   melewati semua cek izinnya. Jangan dipakai di luar sandbox.
 - Check command selalu dijalankan gate harness, tidak dipercaya dari laporan agent.
+- Setiap worker menerima *dispatch preamble* yang sama dan wajib menutup pekerjaannya dengan satu
+  laporan JSON pendek (status, ringkasan maks. 3 kalimat, file). Tanpa laporan task gagal dengan
+  `no_report`; laporan untuk attempt lama ditolak (`stale_dispatch`).
 - Retry/rework melanjutkan sesi Claude Code yang sama (`--resume`) dan hanya mengirim ringkasan
   rework. Kalau sesinya sudah tidak ada, harness memulai sesi baru.
 - Belum login → task gagal dengan `agent_auth` dan petunjuk login. Batas pemakaian tercapai →
