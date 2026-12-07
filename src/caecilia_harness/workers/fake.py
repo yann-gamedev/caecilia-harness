@@ -19,9 +19,11 @@ from caecilia_harness.core.models import (
     Usage,
     WorkerCapabilities,
     WorkerEvent,
+    WorkerReport,
     WorkerResult,
     Workspace,
 )
+from caecilia_harness.workers.dispatch import dispatch_id_for, result_from_report
 from caecilia_harness.workers.errors import UnknownRunHandleError
 
 #: Written when no `files` are given and the task may touch the whole repo: the task
@@ -114,11 +116,16 @@ class FakeWorker:
             # One line per start: chaos tests count these to detect duplicate spawns.
             with self.spawn_log.open("a", encoding="utf-8") as fh:
                 fh.write(f"{spec.id}:{attempt}\n")
-        run = _FakeRun(task=asyncio.create_task(self._work(spec, Path(ws.path))))
+        dispatch_id = self.report_dispatch_id(spec, ctx, attempt)
+        run = _FakeRun(task=asyncio.create_task(self._work(spec, Path(ws.path), dispatch_id)))
         self._runs[(handle.task_id, handle.attempt)] = run
         return handle
 
-    async def _work(self, spec: TaskSpec, worktree: Path) -> WorkerResult:
+    def report_dispatch_id(self, spec: TaskSpec, ctx: ContextPack, attempt: int) -> str:
+        """The dispatch id put in the final report; tests override it to send a stale one."""
+        return dispatch_id_for(spec, ctx, attempt)
+
+    async def _work(self, spec: TaskSpec, worktree: Path, dispatch_id: str) -> WorkerResult:
         if self.files is not None:
             files = self.files
         else:
@@ -133,7 +140,13 @@ class FakeWorker:
         error = self.fail_for.get(_short_id(spec), self.fail_with)
         if error is not None:
             return WorkerResult(task_id=spec.id, success=False, summary="", error=error)
-        return WorkerResult(task_id=spec.id, success=True, summary=f"wrote {', '.join(files)}")
+        report = WorkerReport(
+            dispatch_id=dispatch_id,
+            status="done",
+            summary=f"wrote {', '.join(files)}",
+            files=list(files),
+        )
+        return result_from_report(spec.id, report)
 
     async def events(self, handle: RunHandle) -> AsyncIterator[WorkerEvent]:
         run = self._get(handle)

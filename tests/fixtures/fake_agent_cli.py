@@ -13,12 +13,15 @@ Behaviour is chosen with environment variables, so a test never needs a real age
 - `FAKE_AGENT_MODE`: `ok` (default), `fail`, `crash`, `hang`, `no-result`.
 - `FAKE_AGENT_FILE`: file written in the working directory (default `FAKE_AGENT.md`).
 - `FAKE_AGENT_ECHO`: text echoed in a `text` event (used to check log redaction).
+- `FAKE_AGENT_REPORT=none`: finish without the structured report (EXT-04).
+- `FAKE_AGENT_DISPATCH`: dispatch id written in the report instead of the one it was given.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -64,8 +67,25 @@ def main(argv: list[str]) -> int:
     if mode == "fail":
         emit({"event": "result", "ok": False, "error": "fake_agent_failed"})
         return 0
-    emit({"event": "result", "ok": True, "summary": f"wrote {name}"})
+    emit({"event": "result", "ok": True, "summary": f"wrote {name}", "text": report(task, name)})
     return 0
+
+
+def report(task: str, name: str) -> str:
+    """The final message: prose, then the structured report naming this dispatch (EXT-04)."""
+    if os.environ.get("FAKE_AGENT_REPORT") == "none":
+        return f"wrote {name}"
+    match = re.search(r"^dispatch_id: (\S+)$", task, re.MULTILINE)
+    dispatch_id = os.environ.get("FAKE_AGENT_DISPATCH") or (match.group(1) if match else "")
+    payload = {
+        "dispatch_id": dispatch_id,
+        "status": "done",
+        "summary": f"Wrote {name}.",
+        "files": [name],
+        "question": None,
+        "notes_for_next": None,
+    }
+    return f"Done.\n```json\n{json.dumps(payload)}\n```"
 
 
 if __name__ == "__main__":

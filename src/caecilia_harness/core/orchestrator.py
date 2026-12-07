@@ -139,6 +139,8 @@ _IN_PROGRESS = frozenset({S.LEASED, S.RUNNING, S.INTEGRATING})
 class _Live:
     worker: WorkerAdapter
     handle: RunHandle
+    #: The dispatch id given to this attempt (EXT-04); reports naming another are stale.
+    dispatch_id: str = ""
 
 
 def _nodes(specs: Iterable[TaskSpec]) -> list[GraphNode]:
@@ -249,6 +251,34 @@ class _GraphDraft:
         self.changes.append((task_id, "task.state_changed", change.model_dump(mode="json")))
         self.states[task_id] = to
         self.revisions[task_id] += 1
+
+
+def _fence(result: WorkerResult, dispatch_id: str) -> WorkerResult:
+    """Refuse a report written for another attempt: it must not finish this one (EXT-04)."""
+    report = result.report
+    if report is None or not dispatch_id or report.dispatch_id == dispatch_id:
+        return result
+    return WorkerResult(
+        task_id=result.task_id,
+        success=False,
+        summary="",
+        usage=result.usage,
+        error=f"stale_dispatch: report for {report.dispatch_id}, active is {dispatch_id}",
+    )
+
+
+def _file_warnings(result: WorkerResult, diff: DiffArtifact) -> list[str]:
+    """The report's file list is informational; say where it disagrees with the real diff."""
+    if result.report is None or not result.report.files:
+        return []
+    claimed = set(result.report.files)
+    changed = set(diff.files_changed)
+    warnings = []
+    if claimed - changed:
+        warnings.append(f"reported but not changed: {', '.join(sorted(claimed - changed))}")
+    if changed - claimed:
+        warnings.append(f"changed but not reported: {', '.join(sorted(changed - claimed))}")
+    return warnings
 
 
 def _is_transient(error: str | None) -> bool:
@@ -852,19 +882,25 @@ class Orchestrator:
             self._give_up_spawn(task, f"workspace creation failed: {exc}")
             return
         self._workspaces[task.id] = ws
+        # EXT-04: the LEASED revision is unique per lease, so it fences retries of an attempt.
+        dispatch_id = f"{task.id}:{attempt}:{task.revision}"
+        options = run.get("options") or {}
         ctx = ContextPack(
             task=task.spec,
             handoff_notes=self._handoff_notes(task.id),
             resume_session=self._last_session(task.id, task.spec.worker),
+            dispatch_id=dispatch_id,
+            check_command=[str(part) for part in options.get("check_command") or []],
         )
         handle = await worker.start(task.spec, ctx, ws, task.spec.budget)
-        self._live[task.id] = _Live(worker, handle)
+        self._live[task.id] = _Live(worker, handle, dispatch_id)
         started = self._event(
             f"task:{task.id}",
             "worker.started",
             {
                 "worker": handle.worker,
                 "attempt": attempt,
+                "dispatch_id": dispatch_id,
                 "workspace_id": ws.task_id,
                 "path": ws.path,
                 "branch": ws.branch,
@@ -935,7 +971,7 @@ class Orchestrator:
                             )
                         ],
                     )
-            result = await live.worker.result(live.handle)
+            result = _fence(await live.worker.result(live.handle), live.dispatch_id)
         finally:
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -952,7 +988,7 @@ class Orchestrator:
                 task,
                 S.AWAITING_GATE,
                 "worker succeeded",
-                before=[self._result(task, result, diff)],
+                before=[self._result(task, result, diff, _file_warnings(result, diff))],
                 after=[released],
             )
             return
@@ -1133,7 +1169,14 @@ class Orchestrator:
                 return event.payload
         raise OrchestratorError(f"run {run_id} has no run.created event")
 
-    def _result(self, task: TaskRow, result: WorkerResult, diff: DiffArtifact | None) -> NewEvent:
+    def _result(
+        self,
+        task: TaskRow,
+        result: WorkerResult,
+        diff: DiffArtifact | None,
+        warnings: list[str] | None = None,
+    ) -> NewEvent:
+        report = result.report
         return self._event(
             f"task:{task.id}",
             "worker.result",
@@ -1144,6 +1187,8 @@ class Orchestrator:
                 "error": result.error,
                 "usage": result.usage.model_dump() if result.usage else None,
                 "diff": diff.model_dump(mode="json") if diff else None,
+                "report": report.model_dump(mode="json") if report else None,
+                "warnings": [*(report.warnings if report else []), *(warnings or [])],
             },
         )
 

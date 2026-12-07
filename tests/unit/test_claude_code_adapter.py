@@ -329,6 +329,9 @@ async def test_resume_sends_only_the_rework_summary(tmp_path: Path) -> None:
     stdin = str(call["stdin"])
     assert "gate failed: notes.txt is empty" in stdin
     assert "UNIQUE-INSTRUCTIONS-MARKER" not in stdin  # the old context is not sent again
+    # A resumed session is still a new attempt: it gets the new dispatch id and report format.
+    assert "dispatch_id: t1:1:0" in stdin
+    assert "How to finish:" in stdin
 
 
 async def test_failed_resume_starts_a_new_session(tmp_path: Path) -> None:

@@ -53,6 +53,7 @@ from caecilia_harness.core.models import (
     WorkerEvent,
 )
 from caecilia_harness.security.untrusted import wrap_untrusted
+from caecilia_harness.workers.dispatch import report_instructions
 from caecilia_harness.workers.external.base import (
     AgentOutputError,
     AgentReport,
@@ -210,9 +211,17 @@ def build_argv(
     return [*argv, *profile.extra_args]
 
 
-def resume_message(spec: TaskSpec, ctx: ContextPack) -> str:
-    """What a resumed session is told: only what changed, not the whole task again."""
-    lines = [f"Continue the same task: {spec.title}."]
+def resume_message(spec: TaskSpec, ctx: ContextPack, dispatch_id: str) -> str:
+    """What a resumed session is told: only what changed, not the whole task again.
+
+    It is a new attempt, so it carries the new dispatch id the final report must name.
+    """
+    lines = [
+        f"Continue the same task: {spec.title}.",
+        f"This is a new attempt. task_id: {spec.id}",
+        f"dispatch_id: {dispatch_id}",
+        "Reports for any earlier dispatch_id are no longer accepted.",
+    ]
     if ctx.handoff_notes:
         notes = "\n".join(f"- {note}" for note in ctx.handoff_notes)
         lines += [
@@ -227,6 +236,7 @@ def resume_message(spec: TaskSpec, ctx: ContextPack) -> str:
         )
     if spec.acceptance:
         lines += ["", "Acceptance criteria:", *(f"- {item}" for item in spec.acceptance)]
+    lines += ["", report_instructions(dispatch_id)]
     return "\n".join(lines)
 
 
@@ -415,7 +425,7 @@ class ClaudeStreamParser:
         text = data.get("result") if isinstance(data.get("result"), str) else ""
         assert isinstance(text, str)  # noqa: S101 - narrowed above
         report = AgentReport(
-            ok=not is_error, summary=_short(text, _SUMMARY_LIMIT), usage=usage, error=None
+            ok=not is_error, summary=_short(text, _SUMMARY_LIMIT), usage=usage, text=text
         )
         if is_error:
             report = AgentReport(
@@ -504,10 +514,10 @@ class ClaudeCodeWorker(ExternalAgentWorker):
     def argv_for(self, spec: TaskSpec, ctx: ContextPack) -> list[str]:
         return self._argv(self._resume(ctx))
 
-    def prompt_for(self, spec: TaskSpec, ctx: ContextPack) -> str:
+    def prompt_for(self, spec: TaskSpec, ctx: ContextPack, dispatch_id: str) -> str:
         if self._resume(ctx):
-            return resume_message(spec, ctx)
-        return build_user_message(spec, ctx)
+            return resume_message(spec, ctx, dispatch_id)
+        return build_user_message(spec, ctx, dispatch_id)
 
     def new_parser(self) -> Parser:
         return ClaudeStreamParser(
@@ -548,7 +558,7 @@ class ClaudeCodeWorker(ExternalAgentWorker):
         if run.cancelled:  # cancel() arrived while the new process was starting
             await proc.cancel("hard")
         ctx = run.ctx or ContextPack(task=run.spec)
-        return await super()._drive(run, build_user_message(run.spec, ctx))
+        return await super()._drive(run, build_user_message(run.spec, ctx, run.dispatch_id))
 
 
 __all__ = [

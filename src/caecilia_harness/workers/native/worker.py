@@ -25,11 +25,20 @@ from caecilia_harness.core.models import (
     Usage,
     WorkerCapabilities,
     WorkerEvent,
+    WorkerReport,
     WorkerResult,
     Workspace,
 )
 from caecilia_harness.core.ports import ModelProvider
 from caecilia_harness.security.untrusted import wrap_untrusted
+from caecilia_harness.workers.dispatch import (
+    REPORT_TOOL,
+    ReportError,
+    dispatch_id_for,
+    parse_report,
+    report_tool_spec,
+    result_from_report,
+)
 from caecilia_harness.workers.errors import UnknownRunHandleError
 from caecilia_harness.workers.native.prompts import build_system_prompt, build_user_message
 from caecilia_harness.workers.native.tools import TOOL_SPECS, ToolContext, dispatch
@@ -84,6 +93,7 @@ class _EventBuffer:
 @dataclass
 class _Run:
     spec: TaskSpec
+    dispatch_id: str
     events: _EventBuffer = field(default_factory=_EventBuffer)
     soft_cancel: bool = False
     hard_cancel: bool = False
@@ -144,7 +154,7 @@ class NativeWorker:
         attempt = self._attempts.get(spec.id, 0) + 1
         self._attempts[spec.id] = attempt
         handle = RunHandle(task_id=spec.id, worker=self.id, attempt=attempt)
-        run = _Run(spec=spec)
+        run = _Run(spec=spec, dispatch_id=dispatch_id_for(spec, ctx, attempt))
         self._runs[(handle.task_id, handle.attempt)] = run
         run.task = asyncio.create_task(self._main(run, ctx, ws, budget))
         return handle
@@ -177,8 +187,8 @@ class NativeWorker:
         self, run: _Run, ctx: ContextPack, ws: Workspace, budget: Budget
     ) -> WorkerResult:
         try:
-            summary = await self._loop(run, ctx, ws, budget)
-            result = self._result(run, success=True, summary=summary)
+            report = await self._loop(run, ctx, ws, budget)
+            result = result_from_report(run.spec.id, report).model_copy(update={"usage": run.usage})
         except _Stop as stop:
             result = self._result(run, success=False, error=stop.error)
         except asyncio.CancelledError:
@@ -210,11 +220,13 @@ class NativeWorker:
             task_id=run.spec.id, success=success, summary=summary, usage=run.usage, error=error
         )
 
-    async def _loop(self, run: _Run, ctx: ContextPack, ws: Workspace, budget: Budget) -> str:
+    async def _loop(
+        self, run: _Run, ctx: ContextPack, ws: Workspace, budget: Budget
+    ) -> WorkerReport:
         tools = ToolContext(worktree=Path(ws.path), exec_runner=self.exec_runner_factory(ws))
         messages = [
             Message(role="system", content=build_system_prompt(run.spec)),
-            Message(role="user", content=build_user_message(run.spec, ctx)),
+            Message(role="user", content=build_user_message(run.spec, ctx, run.dispatch_id)),
         ]
         max_steps = budget.max_steps if budget.max_steps is not None else DEFAULT_MAX_STEPS
         last_text = ""
@@ -235,7 +247,11 @@ class NativeWorker:
             last_text = turn.text or last_text
             messages.append(Message(role="assistant", content=turn.text, tool_calls=turn.calls))
             if not turn.calls:
-                return last_text
+                # No submit_report call: a report as the last JSON block is accepted too.
+                try:
+                    return parse_report(last_text, run.dispatch_id)
+                except ReportError as exc:
+                    raise _Stop(str(exc)) from None
 
             for call in turn.calls:
                 run.events.put(
@@ -244,6 +260,14 @@ class NativeWorker:
                         data={"id": call.id, "name": call.name, "input": call.input},
                     )
                 )
+                if call.name == REPORT_TOOL:
+                    try:
+                        return parse_report(call.input, run.dispatch_id)
+                    except ReportError as exc:
+                        # Let the model correct its report instead of failing the task.
+                        content = wrap_untrusted(f"report refused: {exc}", REPORT_TOOL, ok=False)
+                        messages.append(Message(role="tool", content=content, tool_call_id=call.id))
+                        continue
                 outcome = await dispatch(tools, call.name, call.input)
                 run.events.put(
                     WorkerEvent(
@@ -255,7 +279,9 @@ class NativeWorker:
                 messages.append(Message(role="tool", content=content, tool_call_id=call.id))
 
     async def _call_model(self, run: _Run, messages: list[Message]) -> _Turn:
-        request = ModelRequest(model=self.model, messages=list(messages), tools=TOOL_SPECS)
+        request = ModelRequest(
+            model=self.model, messages=list(messages), tools=[*TOOL_SPECS, report_tool_spec()]
+        )
         for attempt in range(MAX_RETRIES + 1):
             turn = await self._stream_once(run, request)
             if turn.error is None:

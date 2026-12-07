@@ -147,7 +147,7 @@ membuat harness hemat token. Laporan dasar: [research/orca.md](research/orca.md)
 - [x] EXT-01
 - [x] EXT-02
 - [ ] EXT-03
-- [ ] EXT-04
+- [x] EXT-04
 - [ ] EXT-05
 - [ ] TOK-01
 - [ ] EXT-06
@@ -217,6 +217,8 @@ Bug yang sudah terlihat tetapi belum diketahui penyebabnya. Kalau muncul lagi, s
     asumsi timing di tes lalu skenarionya dibuat deterministik.
 
 ## Log
+
+- 2026-12-07 — EXT-04 selesai: `workers/dispatch.py` (preamble deterministik dengan snapshot, `parse_report`, `WorkerReport`), dispatch id `<task>:<attempt>:<revisi LEASED>` dari orchestrator plus check command di `ContextPack`; native memakai tool `submit_report`, agent eksternal blok JSON terakhir, resume Claude Code membawa dispatch id baru; `no_report` / `stale_dispatch` / `report_invalid`; orchestrator menolak laporan attempt lama; `files` vs diff jadi peringatan di `worker.result`; `caecilia status` menampilkan ringkasan laporan. Perubahan di luar daftar prompt: `core/orchestrator.py`, `workers/fake.py`, `bootstrap.py` (status), rekaman DeepSeek tulisan tangan `report.json`, dan skrip tes native lama yang kini wajib `submit_report`. `scripts/check.ps1` lulus (991 lulus, 3 dilewati karena batas platform).
 
 - 2026-12-05 — EXT-02 selesai: adapter Claude Code headless (stream JSON) diverifikasi ke `claude` 2.1.337. Izin aman: `dontAsk` + `--permission-prompts none` + `--restricted` + `--strict-mcp-config`, Bash hanya untuk `allow_commands`, skip-permissions hanya dengan `--unsafe-agent-permissions` (dicatat di `run.created`). Parser event + usage, `agent_auth`/`agent_quota`/`agent_resume_failed`, peringatan versi tanpa rekaman. Event baru `worker.session` + `ContextPack.resume_session` (perluasan ke core disetujui pemilik) supaya retry/rework memakai `--resume`. Rekaman nyata yang sudah diredaksi (kuota sintetis), contract suite empat worker, uji manual `tests/manual/claude_code_smoke.md`. `scripts/check.ps1`: statis lulus; pytest 964 lulus, 3 dilewati, 5 error setup `git init` karena memori Windows habis (0xC000012D), lulus saat diulang.
 

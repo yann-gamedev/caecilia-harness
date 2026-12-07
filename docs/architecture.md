@@ -83,7 +83,7 @@ menjadi CAS. `idempotency_key` unik. Payload besar disimpan sebagai artefak dan 
 
 Tipe awal: `run.created`, `run.finished`, `task.created`, `task.state_changed`, `task.lease_acquired`,
 `task.lease_released`, `task.lease_expired`, `task.context_stale`, `document.updated`,
-`worker.started`, `worker.result`, `worker.log {log_ref, attempt}` (artefak output agent yang
+`worker.started {..., dispatch_id}`, `worker.result {..., report, warnings}` (laporan terstruktur worker dan peringatan harness, EXT-04), `worker.log {log_ref, attempt}` (artefak output agent yang
 sudah diredaksi, didaftarkan orchestrator per task), `worker.session {session_id, worker, attempt}`
 (sesi agent eksternal; attempt berikutnya menerimanya di `ContextPack.resume_session`, EXT-02), `gate.started`, `gate.passed`, `gate.failed`,
 `approval.requested`, `approval.decided`, `usage.recorded`, `graph.revised` (M2),
@@ -255,6 +255,24 @@ Aturan tetap:
 - Diff selalu dihitung harness dari worktree dan dicek terhadap write set.
 - Koordinasi (jadwal, retry, gate, recovery) di kode. LLM dipakai untuk plan, task, dan (opsional) review.
 - Agent luar boleh menjadi koordinator lewat `caecilia --json` dan `caecilia wait` (EXT-06), tanpa polling.
+
+Dispatch preamble dan laporan akhir (EXT-04, `workers/dispatch.py`):
+
+- Setiap worker (native, fake, agent eksternal) menerima pembuka prompt yang sama, berurutan:
+  identitas (`task_id`, `dispatch_id` = `<task_id>:<attempt>:<revisi LEASED>`), aturan (hanya task
+  ini, tanpa subagent, hanya file di write set, tanpa commit/push/merge), cara selesai (tepat satu
+  laporan), cara bertanya (`status: question`), lalu instruksi, acceptance, dan check command gate.
+  Isinya deterministik (tes snapshot) supaya bisa di-cache provider.
+- Laporan: `{"dispatch_id", "status": done|failed|question|blocked, "summary" (≤ 3 kalimat / 600
+  karakter, lebih panjang dipotong + peringatan), "files", "question", "notes_for_next"}`. Native
+  memakai tool `submit_report` (dispatch id diisi worker); agent eksternal menaruhnya sebagai blok
+  JSON terakhir di pesan akhirnya.
+- `done` = sukses; status lain = gagal dengan `worker_reported_<status>` (alur `question` menyusul
+  di EXT-05). Tanpa laporan = `no_report`, JSON rusak = `report_invalid`, `dispatch_id` lain =
+  `stale_dispatch`. Orchestrator memeriksa ulang `dispatch_id` sebelum memakai hasil, jadi laporan
+  attempt lama tidak bisa menyelesaikan attempt baru.
+- `files` hanya informasi: diff dari worktree yang menentukan; perbedaannya dicatat di
+  `worker.result.warnings`. `caecilia status` menampilkan `summary` laporan, bukan transkrip.
 
 Adapter `claude-code` (`workers/external/claude_code.py`):
 

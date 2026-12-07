@@ -974,13 +974,23 @@ def get_run_status(run_id: str | None = None, repo: Path | None = None) -> RunSt
 
 
 def _last_summary(events: list[Event]) -> str:
-    """What happened last: the worker's own summary once DONE, else why the task is where it is."""
+    """What happened last, without a transcript (EXT-04).
+
+    DONE: the worker's report summary. Otherwise: why the task is where it is, followed by the
+    latest attempt's report summary when it wrote one (e.g. why it failed or what it asks).
+    """
     changes = [event for event in events if event.type == "task.state_changed"]
     if not changes:
         return ""
     last = changes[-1].payload
+    results = [event.payload for event in events if event.type == "worker.result"]
+    latest = results[-1] if results else {}
+    report = latest.get("report") if isinstance(latest.get("report"), dict) else None
+    told = str(report["summary"]) if report and report.get("summary") else ""
     if last.get("to_state") == "DONE":
-        for event in reversed(events):
-            if event.type == "worker.result" and event.payload.get("summary"):
-                return str(event.payload["summary"])
-    return str(last.get("reason") or "")
+        for payload in reversed(results):
+            if payload.get("summary"):
+                return str(payload["summary"])
+        return told
+    reason = str(last.get("reason") or "")
+    return f"{reason} — {told}" if told and told not in reason else reason

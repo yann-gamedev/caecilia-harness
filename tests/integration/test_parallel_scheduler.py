@@ -156,12 +156,12 @@ class TimedWorker(FakeWorker):
         self.active = 0
         self.peak = 0
 
-    async def _work(self, spec: TaskSpec, worktree: Path) -> WorkerResult:
+    async def _work(self, spec: TaskSpec, worktree: Path, dispatch_id: str) -> WorkerResult:
         self.active += 1
         self.peak = max(self.peak, self.active)
         try:
             await asyncio.sleep(self.delays.get(spec.id.removeprefix("r1-"), 0.0))
-            return await super()._work(spec, worktree)
+            return await super()._work(spec, worktree, dispatch_id)
         finally:
             self.active -= 1
 

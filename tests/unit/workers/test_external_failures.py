@@ -11,6 +11,7 @@ from caecilia_harness import artifacts
 from caecilia_harness.core.models import Budget, ContextPack, TaskSpec, Workspace
 from caecilia_harness.workers.external.base import ExternalAgentWorker
 from caecilia_harness.workers.external.profile import AgentProfile, profile_for
+from tests.unit.workers.agent_lines import done_line
 from tests.unit.workers.test_external_worker import _run
 
 
@@ -38,7 +39,7 @@ async def test_log_write_error_finishes_stream_as_failed(
         raise OSError("disk full")
 
     monkeypatch.setattr(artifacts, "put_bytes", fail)
-    script = 'import sys; sys.stdin.read(); print(\'{"event":"result","ok":true}\')'
+    script = f"import sys; sys.stdin.read(); print({done_line()!r})"
     _, _, (_, result) = await asyncio.wait_for(_run(tmp_path, script), 15)
     assert not result.success and "worker_log_failed:" in result.error
 
@@ -47,7 +48,7 @@ async def test_parent_exit_finishes_worker_despite_inherited_child_pipes(tmp_pat
     script = (
         "import subprocess,sys; sys.stdin.read(); "
         "subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
-        'print(\'{"event":"result","ok":true}\',flush=True)'
+        f"print({done_line()!r},flush=True)"
     )
     _, _, (events, result) = await asyncio.wait_for(_run(tmp_path, script), 15)
     assert result.success, result.error

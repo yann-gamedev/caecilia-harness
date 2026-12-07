@@ -23,6 +23,7 @@ from caecilia_harness.core.models import (
 from caecilia_harness.security.env import agent_env
 from caecilia_harness.workers.external.base import ExternalAgentWorker, parse_line
 from caecilia_harness.workers.external.profile import AgentProfile
+from tests.unit.workers.agent_lines import done_line
 
 
 async def _run(
@@ -61,7 +62,7 @@ async def test_output_and_result_redacted_without_prior_key_lookup(tmp_path: Pat
         "import json,sys; sys.stdin.read(); "
         'print(json.dumps({"event":"tool","input":{"sk-test-CANARY-EXT01":'
         '{"nested":["sk-test-CANARY-EXT01"]}}})); '
-        'print(json.dumps({"event":"result","ok":True,"summary":"sk-test-CANARY-EXT01"}))'
+        f"print({done_line('sk-test-CANARY-EXT01')!r})"
     )
     worker, handle, data = await asyncio.wait_for(_run(tmp_path, script), 10)
     events, result = data
@@ -86,7 +87,7 @@ async def test_bad_event_kills_child_and_finishes_events(tmp_path: Path) -> None
 async def test_stdout_is_drained_while_sending_large_stdin(tmp_path: Path) -> None:
     script = (
         'import sys; print("x"*200000,flush=True); sys.stdin.read(); '
-        'print(\'{"event":"result","ok":true}\',flush=True)'
+        f"print({done_line()!r},flush=True)"
     )
     _, _, data = await asyncio.wait_for(_run(tmp_path, script), 15)
     _, result = data
