@@ -63,7 +63,7 @@ def test_native_run_completes_and_key_appears_nowhere(
     git_repo: Path,  # noqa: F811 - the imported fixture
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    replay = Replay("tool_call", "text")
+    replay = Replay("tool_call", "report")
     result = _run_native(git_repo, monkeypatch, replay)
 
     assert result.exit_code == 0, result.output  # type: ignore[attr-defined]

@@ -67,6 +67,11 @@ def _done(reason: str = "end_turn") -> ModelEvent:
     return ModelEvent(kind="done", data={"stop_reason": reason})
 
 
+def _report(summary: str, status: str = "done") -> ModelEvent:
+    """The native worker's final `submit_report` call (EXT-04)."""
+    return FakeProvider.tool_call("report", "submit_report", {"status": status, "summary": summary})
+
+
 def _native(provider: FakeProvider) -> NativeWorker:
     def factory(ws: Workspace) -> ExecRunner:
         return ExecRunner(Path(ws.path), ApprovalPolicy(), _yes, None, task_id=ws.task_id)
@@ -226,7 +231,12 @@ class TestNativeWorkerContract(WorkerContract):
                     ),
                     _done("tool_use"),
                 ],
-                [FakeProvider.text("wrote native.txt"), FakeProvider.usage(10, 5), _done()],
+                [
+                    FakeProvider.text("wrote native.txt"),
+                    FakeProvider.usage(10, 5),
+                    _report("Wrote native.txt."),
+                    _done("tool_use"),
+                ],
             ]
         )
         return _native(provider)

@@ -29,6 +29,12 @@ from caecilia_harness.core.models import (
     Workspace,
 )
 from caecilia_harness.security import keys
+from caecilia_harness.workers.dispatch import (
+    ReportError,
+    dispatch_id_for,
+    parse_report,
+    result_from_report,
+)
 from caecilia_harness.workers.errors import UnknownRunHandleError
 from caecilia_harness.workers.external.process import AgentProcess, AgentProcessError
 from caecilia_harness.workers.external.profile import AgentProfile
@@ -46,6 +52,8 @@ class AgentReport:
     summary: str = ""
     error: str | None = None
     usage: Usage | None = None
+    #: The agent's whole final message; the structured report (EXT-04) is read from it.
+    text: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,6 +100,7 @@ def parse_line(line: str) -> ParsedLine | None:
                 ok=ok,
                 summary=str(data.get("summary") or ""),
                 error=str(error) if error else (None if ok else "agent_reported_failure"),
+                text=str(data.get("text") or data.get("summary") or ""),
             )
         )
     if kind in ("text", "log"):
@@ -132,6 +141,8 @@ class AgentRun:
     spec: TaskSpec
     parse: Parser
     ctx: ContextPack | None = None
+    #: This attempt's dispatch id; a report naming another one is refused (EXT-04).
+    dispatch_id: str = ""
     proc: AgentProcess | None = None
     queue: asyncio.Queue[WorkerEvent | None] = field(default_factory=asyncio.Queue)
     task: asyncio.Task[WorkerResult] | None = None
@@ -185,9 +196,9 @@ class ExternalAgentWorker:
         """The argv for one task; adapters override it (e.g. to resume a session)."""
         return self.argv()
 
-    def prompt_for(self, spec: TaskSpec, ctx: ContextPack) -> str:
+    def prompt_for(self, spec: TaskSpec, ctx: ContextPack, dispatch_id: str) -> str:
         """The text sent on the agent's stdin (never in argv: Windows limits its length)."""
-        return build_user_message(spec, ctx)
+        return build_user_message(spec, ctx, dispatch_id)
 
     def new_parser(self) -> Parser:
         """A parser for one run; adapters with per-run state return a fresh object."""
@@ -199,7 +210,12 @@ class ExternalAgentWorker:
         attempt = self._attempts.get(spec.id, 0) + 1
         self._attempts[spec.id] = attempt
         handle = RunHandle(task_id=spec.id, worker=self.id, attempt=attempt)
-        run = AgentRun(spec=spec, parse=self.new_parser(), ctx=ctx)
+        run = AgentRun(
+            spec=spec,
+            parse=self.new_parser(),
+            ctx=ctx,
+            dispatch_id=dispatch_id_for(spec, ctx, attempt),
+        )
         self._runs[(handle.task_id, handle.attempt)] = run
         argv = self.argv_for(spec, ctx)
         proc = AgentProcess(argv, Path(ws.path), self.env, grace_s=self.grace_s)
@@ -211,7 +227,8 @@ class ExternalAgentWorker:
             return handle
         run.proc = proc
         handle = handle.model_copy(update={"pid": proc.pid})
-        run.task = asyncio.create_task(self._supervise(run, self.prompt_for(spec, ctx)))
+        prompt = self.prompt_for(spec, ctx, run.dispatch_id)
+        run.task = asyncio.create_task(self._supervise(run, prompt))
         return handle
 
     def events(self, handle: RunHandle) -> AsyncIterator[WorkerEvent]:
@@ -325,13 +342,22 @@ class ExternalAgentWorker:
                 summary="",
                 error=self._with_stderr(run, "agent_no_result"),
             )
-        return WorkerResult(
-            task_id=run.spec.id,
-            success=report.ok,
-            summary=report.summary,
-            usage=report.usage,
-            error=report.error or (None if report.ok else "agent_reported_failure"),
-        )
+        if not report.ok:
+            return WorkerResult(
+                task_id=run.spec.id,
+                success=False,
+                summary=report.summary,
+                usage=report.usage,
+                error=report.error or "agent_reported_failure",
+            )
+        # The agent finished: its verdict is the structured report in its final message.
+        try:
+            parsed = parse_report(report.text, run.dispatch_id)
+        except ReportError as exc:
+            return WorkerResult(
+                task_id=run.spec.id, success=False, summary="", usage=report.usage, error=str(exc)
+            )
+        return result_from_report(run.spec.id, parsed).model_copy(update={"usage": report.usage})
 
     def _with_stderr(self, run: AgentRun, error: str) -> str:
         assert run.proc is not None  # noqa: S101

@@ -1,0 +1,29 @@
+# Caecilia dispatch
+task_id: r1-api
+dispatch_id: r1-api:2:7
+
+Rules:
+- Work only on this task. Do not start subagents or hand the work to anyone else.
+- Change only files matching the write set: src/api/**, tests/api/test_health.py
+- Do not commit, push, merge or rebase. The harness integrates your changes after its gate passes.
+
+How to finish:
+- End with exactly one final report, then stop. If you have a `submit_report` tool, call it with these fields; otherwise make this JSON object the last block of your final message:
+```json
+{"dispatch_id": "r1-api:2:7", "status": "done", "summary": "At most three sentences: what changed and how it was checked.", "files": ["path/changed.py"], "question": null, "notes_for_next": null}
+```
+- "status" is one of: done, failed, question, blocked. Use failed when you could not finish, blocked when something outside this task stops you.
+- "summary" is at most 3 sentences. "files" lists the paths you changed; the harness computes the real diff itself.
+
+If you are unsure:
+- Do not guess. Report with "status": "question" and your question in "question", then stop. You will be answered in a later attempt.
+
+Task: Add the health endpoint
+
+Add GET /health returning 200 and a JSON body.
+
+Acceptance criteria:
+- GET /health returns 200
+- a test covers it
+
+The gate will run: uv run pytest -q

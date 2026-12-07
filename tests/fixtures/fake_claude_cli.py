@@ -13,12 +13,14 @@ Environment variables:
 - `FAKE_CLAUDE_GONE`: comma-separated ids answered like an unknown `--resume`.
 - `FAKE_CLAUDE_STREAM_VERSION`: version reported in the init line (default: the recording's).
 - `FAKE_CLAUDE_ECHO`: text added as one more assistant message (used for redaction tests).
+- `FAKE_CLAUDE_REPORT=none`: keep the recorded final message without a structured report.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -55,7 +57,23 @@ def apply_writes(event: dict[str, object]) -> None:
                 target.write_text(str(data["content"]), encoding="utf-8", newline="\n")
 
 
-def replay(name: str, cwd: str) -> None:
+def with_report(text: str, prompt: str) -> str:
+    """The recorded final message plus a report for the dispatch named on stdin (EXT-04)."""
+    if os.environ.get("FAKE_CLAUDE_REPORT") == "none":
+        return text
+    match = re.search(r"^dispatch_id: (\S+)$", prompt, re.MULTILINE)
+    payload = {
+        "dispatch_id": match.group(1) if match else "",
+        "status": "done",
+        "summary": "Created notes.txt. Ran git status and git log.",
+        "files": ["notes.txt"],
+        "question": None,
+        "notes_for_next": None,
+    }
+    return f"{text}\n\n```json\n{json.dumps(payload)}\n```"
+
+
+def replay(name: str, cwd: str, prompt: str = "") -> None:
     stream_version = os.environ.get("FAKE_CLAUDE_STREAM_VERSION")
     echo = os.environ.get("FAKE_CLAUDE_ECHO")
     for line in (FIXTURES / f"{name}.jsonl").read_text(encoding="utf-8").splitlines():
@@ -71,6 +89,8 @@ def replay(name: str, cwd: str) -> None:
                     "session_id": event.get("session_id"),
                 }
             )
+        if event.get("type") == "result" and not event.get("is_error"):
+            event["result"] = with_report(str(event.get("result") or ""), prompt)
         apply_writes(event)
         emit(event)
 
@@ -100,7 +120,7 @@ def main(argv: list[str]) -> int:
     if mode == "garbage":
         print("this is not stream json")
         return 0
-    replay(mode, cwd)
+    replay(mode, cwd, prompt)
     return EXIT_CODES[mode]
 
 

@@ -1,0 +1,11 @@
+{
+  "_comment": "Hand-written from the documented DeepSeek stream format (EXT-04): the native worker's final submit_report function call, arguments in two pieces, finish_reason=tool_calls with usage. No key or auth header.",
+  "status": 200,
+  "chunks": [
+    {"id": "rec-report", "object": "chat.completion.chunk", "created": 1763251201, "model": "recorded-model", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null}, "logprobs": null, "finish_reason": null}], "usage": null},
+    {"id": "rec-report", "object": "chat.completion.chunk", "created": 1763251201, "model": "recorded-model", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1_rec", "type": "function", "function": {"name": "submit_report", "arguments": ""}}]}, "logprobs": null, "finish_reason": null}], "usage": null},
+    {"id": "rec-report", "object": "chat.completion.chunk", "created": 1763251201, "model": "recorded-model", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"status\": \"done\", \"summary\": \"Selesai: N"}}]}, "logprobs": null, "finish_reason": null}], "usage": null},
+    {"id": "rec-report", "object": "chat.completion.chunk", "created": 1763251201, "model": "recorded-model", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "OTES.md ditulis.\", \"files\": [\"NOTES.md\"]}"}}]}, "logprobs": null, "finish_reason": null}], "usage": null},
+    {"id": "rec-report", "object": "chat.completion.chunk", "created": 1763251201, "model": "recorded-model", "choices": [{"index": 0, "delta": {"content": ""}, "logprobs": null, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 150, "completion_tokens": 20, "total_tokens": 170}}
+  ]
+}

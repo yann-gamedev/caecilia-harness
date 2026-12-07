@@ -92,7 +92,11 @@ class ScriptedModel:
             elif step <= RUNS_PER_TASK:
                 yield FakeProvider.tool_call(f"{task}-r{step}", "run", {"argv": [PY, "-c", "pass"]})
             else:
-                yield FakeProvider.text(f"{task} selesai")
+                yield FakeProvider.tool_call(
+                    f"{task}-done",
+                    "submit_report",
+                    {"status": "done", "summary": f"{task} selesai"},
+                )
             yield ModelEvent(
                 kind="done",
                 data={"stop_reason": "end_turn" if step > RUNS_PER_TASK else "tool_use"},

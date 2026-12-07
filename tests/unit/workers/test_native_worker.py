@@ -59,7 +59,12 @@ def _write(call_id: str, path: str, content: str) -> list[ModelEvent]:
 
 
 def _summary(text: str = "Wrote hello.txt.") -> list[ModelEvent]:
-    return [FakeProvider.text(text), FakeProvider.usage(20, 5), _done()]
+    return [
+        FakeProvider.text(text),
+        FakeProvider.usage(20, 5),
+        FakeProvider.tool_call("report", "submit_report", {"status": "done", "summary": text}),
+        _done("tool_use"),
+    ]
 
 
 @pytest.fixture
@@ -118,8 +123,19 @@ async def test_writes_file_and_reports_summary(worktree: Path) -> None:
 
     first = provider.requests[0]
     assert first.messages[0].role == "system"
-    assert "hello.txt exists" in first.messages[0].content
-    assert {tool.name for tool in first.tools} >= {"read_file", "write_file", "run"}
+    # EXT-04: the task (with its acceptance) comes in the dispatch preamble, not the system prompt.
+    assert "hello.txt exists" not in first.messages[0].content
+    assert first.messages[1].content.startswith(
+        "# Caecilia dispatch\ntask_id: t1\ndispatch_id: t1:1:0"
+    )
+    assert "hello.txt exists" in first.messages[1].content
+    assert {tool.name for tool in first.tools} >= {
+        "read_file",
+        "write_file",
+        "run",
+        "submit_report",
+    }
+    assert result.report is not None and result.report.dispatch_id == "t1:1:0"
 
     second = provider.requests[1]
     assistant, tool_msg = second.messages[-2], second.messages[-1]

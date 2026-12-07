@@ -191,6 +191,11 @@ class ContextPack(Frozen):
     #: The agent session an earlier attempt of this task left (`worker.session`, EXT-02), so an
     #: external agent can continue it instead of being sent the whole context again.
     resume_session: str | None = None
+    #: `<task_id>:<attempt>:<lease revision>` of this attempt (EXT-04): a report carrying any
+    #: other id belongs to an older attempt and is refused.
+    dispatch_id: str | None = None
+    #: The gate's check command, shown to the worker so it knows how it will be judged.
+    check_command: list[str] = Field(default_factory=list)
 
 
 # --- Workspaces, workers, gate ------------------------------------------------
@@ -240,12 +245,32 @@ class WorkerEvent(Frozen):
     durable: bool = False  # ADR-0011: only durable events are persisted
 
 
+ReportStatus = Literal["done", "failed", "question", "blocked"]
+
+
+class WorkerReport(Frozen):
+    """A worker's structured final report (EXT-04, ADR-0019 point 5).
+
+    `files` is informational only: the diff the harness computes from the worktree decides.
+    `warnings` are added by the harness (e.g. a summary that had to be shortened).
+    """
+
+    dispatch_id: str
+    status: ReportStatus
+    summary: str
+    files: list[str] = Field(default_factory=list)
+    question: str | None = None
+    notes_for_next: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
 class WorkerResult(Frozen):
     task_id: str
     success: bool
     summary: str
     usage: Usage | None = None
     error: str | None = None
+    report: WorkerReport | None = None
 
 
 class GateReport(Frozen):

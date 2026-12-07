@@ -117,7 +117,10 @@ def _summary() -> list[ModelEvent]:
     return [
         FakeProvider.text("Selesai."),
         FakeProvider.usage(30, 7),
-        ModelEvent(kind="done", data={"stop_reason": "end_turn"}),
+        FakeProvider.tool_call(
+            "report", "submit_report", {"status": "done", "summary": "Selesai."}
+        ),
+        ModelEvent(kind="done", data={"stop_reason": "tool_use"}),
     ]
 
 
