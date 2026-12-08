@@ -81,7 +81,7 @@ def test_unknown_agent_profile_is_rejected() -> None:
 
 
 @pytest.mark.parametrize("worker", ["fake", "claude-code"])
-@pytest.mark.parametrize("version", [None, "1.2.3", "0.9.9"], ids=["missing", "present", "old"])
+@pytest.mark.parametrize("version", [None, "2.1.337", "2.0.9"], ids=["missing", "present", "old"])
 def test_doctor_detects_configured_agent_using_only_version_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker: str, version: str | None
 ) -> None:
@@ -111,13 +111,13 @@ def test_doctor_detects_configured_agent_using_only_version_command(
         assert "tidak ditemukan di PATH" in check.detail
         assert not calls.exists()
     else:
-        assert check.level == ("ok" if version == "1.2.3" else "fail")
+        assert check.level == ("ok" if version == "2.1.337" else "fail")
         found_path = check.detail.split("ditemukan di ", 1)[1].split(", versi ", 1)[0]
         assert Path(found_path) == binary
         assert f"versi {version}" in check.detail
         assert "login dicek saat run pertama" in check.detail
         assert calls.read_text(encoding="utf-8").splitlines() == ["--version"]
-        if version == "0.9.9":
-            assert "tidak cocok (butuh >= 1.0.0)" in check.detail
+        if version == "2.0.9":
+            assert "tidak cocok (butuh >= 2.1.0)" in check.detail
         else:
             assert ", cocok;" in check.detail

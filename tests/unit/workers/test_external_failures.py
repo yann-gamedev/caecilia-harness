@@ -64,7 +64,7 @@ def test_doctor_checks_no_run_arguments(monkeypatch: pytest.MonkeyPatch) -> None
 
     def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(argv)
-        return subprocess.CompletedProcess(argv, 0, "claude 1.2.3", "")
+        return subprocess.CompletedProcess(argv, 0, "claude 2.1.337", "")
 
     monkeypatch.setattr(profiles, "_which", lambda binary: "claude")
     monkeypatch.setattr(profiles.subprocess, "run", run)
