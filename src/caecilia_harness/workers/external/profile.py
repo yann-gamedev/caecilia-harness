@@ -63,7 +63,7 @@ AGENT_PROFILES: dict[AgentName, AgentProfile] = {
     "claude-code": AgentProfile(
         name="claude-code",
         binary="claude",
-        min_version="1.0.0",
+        min_version="2.1.0",
         auth="subscription",
         terms_url="https://code.claude.com/docs/en/legal-and-compliance.md",
         # Headless stream-JSON output recorded in tests/fixtures/agents/claude_code (EXT-02).
